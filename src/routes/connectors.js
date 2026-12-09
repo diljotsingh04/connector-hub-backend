@@ -2,6 +2,8 @@ import { Router } from 'express';
 import Connector from '../models/Connector.js';
 import { buildKeywords, nodeMatchCount, queryFilter, queryTerms } from '../utils/search.js';
 import { sampleConnectors } from '../data/sample.js';
+import { deleteImages, imageIdsOf } from '../config/cloudinary.js';
+import { parseConnectorRequest, saveWithImages } from '../middleware/imageUpload.js';
 
 const router = Router();
 
@@ -10,13 +12,16 @@ function pick(body = {}) {
     (Array.isArray(list) ? list : [])
       .map((a) => ({ key: String(a?.key ?? '').trim(), value: String(a?.value ?? '').trim() }))
       .filter((a) => a.key);
+  const image = (v) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   return {
     name: body.name,
+    image: image(body.image),
     attributes: clean(body.attributes),
     parts: (Array.isArray(body.parts) ? body.parts : []).map((p) => ({
       ...(p?._id ? { _id: p._id } : {}),
       type: p?.type,
       name: p?.name,
+      image: image(p?.image),
       attributes: clean(p?.attributes),
     })),
   };
@@ -116,9 +121,10 @@ router.get('/:id', async (req, res, next) => {
   }
 });
 
-router.post('/', async (req, res, next) => {
+// POST /api/connectors  JSON, or multipart with images (see middleware/imageUpload.js)
+router.post('/', parseConnectorRequest, async (req, res, next) => {
   try {
-    const connector = await Connector.create(pick(req.body));
+    const connector = await saveWithImages(new Connector(pick(req.body)), req.images);
     const { searchKeywords, ...rest } = connector.toObject();
     res.status(201).json(rest);
   } catch (err) {
@@ -126,12 +132,16 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-router.put('/:id', async (req, res, next) => {
+router.put('/:id', parseConnectorRequest, async (req, res, next) => {
   try {
     const connector = await Connector.findById(req.params.id);
     if (!connector) return res.status(404).json({ message: 'Connector not found' });
+    const before = imageIdsOf(connector);
     connector.set(pick(req.body));
-    await connector.save();
+    await saveWithImages(connector, req.images);
+    // Remove images that were replaced or removed in this edit.
+    const after = new Set(imageIdsOf(connector));
+    deleteImages(before.filter((id) => !after.has(id)));
     const { searchKeywords, ...rest } = connector.toObject();
     res.json(rest);
   } catch (err) {
@@ -143,6 +153,7 @@ router.delete('/:id', async (req, res, next) => {
   try {
     const connector = await Connector.findByIdAndDelete(req.params.id);
     if (!connector) return res.status(404).json({ message: 'Connector not found' });
+    deleteImages(imageIdsOf(connector));
     res.json({ message: 'Deleted' });
   } catch (err) {
     next(err);
