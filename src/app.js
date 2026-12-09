@@ -4,6 +4,10 @@ import morgan from 'morgan';
 import healthRoutes from './routes/health.js';
 import connectorRoutes from './routes/connectors.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
+import { connectDB } from './config/db.js';
+import { configureCloudinary } from './config/cloudinary.js';
+
+configureCloudinary();
 
 const app = express();
 
@@ -18,6 +22,18 @@ app.use(express.json({ limit: '10mb' }));
 app.use(morgan('dev'));
 
 app.use('/api/health', healthRoutes);
+
+// Make sure the database is connected before any data route runs.
+app.use('/api', async (_req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    console.error('MongoDB connection failed:', err.message);
+    res.status(503).json({ message: 'Database unavailable. Check MONGODB_URI and the Atlas IP access list.' });
+  }
+});
+
 app.use('/api/connectors', connectorRoutes);
 
 app.use(notFound);
